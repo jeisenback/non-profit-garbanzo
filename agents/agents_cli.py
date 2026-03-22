@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+import os
+from pathlib import Path
 from typing import Optional
 
 from ingest.converters import convert_file_to_md_context
@@ -30,6 +32,53 @@ import json
 from agents import scheduler
 from ingest.scrapers import approvals
 
+__version__ = "0.1.0"
+
+# ---------------------------------------------------------------------------
+# Terminal color helpers (no-op when not a TTY or when NO_COLOR is set)
+# ---------------------------------------------------------------------------
+
+def _supports_color() -> bool:
+    return sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def _color(text: str, code: str) -> str:
+    if _supports_color():
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def _green(text: str) -> str:
+    return _color(text, "32")
+
+
+def _red(text: str) -> str:
+    return _color(text, "31")
+
+
+def _yellow(text: str) -> str:
+    return _color(text, "33")
+
+
+def _bold(text: str) -> str:
+    return _color(text, "1")
+
+
+def _ok(msg: str) -> None:
+    print(_green(f"✓ {msg}"))
+
+
+def _err(msg: str) -> None:
+    print(_red(f"✗ {msg}"), file=sys.stderr)
+
+
+def _info(msg: str) -> None:
+    print(_yellow(f"  {msg}"))
+
+
+# ---------------------------------------------------------------------------
+# Command implementations
+# ---------------------------------------------------------------------------
 
 def cmd_ingest(src: str, out_dir: Optional[str] = None) -> int:
     """Ingest a single source file and store the conversion using existing pipeline.
@@ -39,10 +88,12 @@ def cmd_ingest(src: str, out_dir: Optional[str] = None) -> int:
     try:
         md_text, context, assets = convert_file_to_md_context(src)
         out_path, json_path = store_conversion(md_text, context, assets, src, out_dir or "out")
-        print(f"Ingested {src} -> {out_path} (context: {json_path})")
+        _ok(f"Ingested {src}")
+        _info(f"Markdown : {out_path}")
+        _info(f"Context  : {json_path}")
         return 0
     except Exception as e:
-        print(f"Error ingesting {src}: {e}", file=sys.stderr)
+        _err(f"Error ingesting {src}: {e}")
         return 2
 
 
@@ -58,10 +109,10 @@ def cmd_approve_add(source_id: str, meta: Optional[str] = None) -> int:
             else:
                 metadata = None
         approvals.approve_source(source_id, metadata)
-        print(f"Approved source: {source_id}")
+        _ok(f"Approved source: {source_id}")
         return 0
     except Exception as e:
-        print(f"Failed to approve source {source_id}: {e}", file=sys.stderr)
+        _err(f"Failed to approve source {source_id}: {e}")
         return 10
 
 
@@ -73,10 +124,10 @@ def cmd_approve_update(source_id: str, meta: Optional[str] = None) -> int:
         from ingest.scrapers.approvals import update_approval
 
         update_approval(source_id, metadata)
-        print(f"Updated approval for source: {source_id}")
+        _ok(f"Updated approval for source: {source_id}")
         return 0
     except Exception as e:
-        print(f"Failed to update approval {source_id}: {e}", file=sys.stderr)
+        _err(f"Failed to update approval {source_id}: {e}")
         return 18
 
 
@@ -85,10 +136,10 @@ def cmd_approve_remove_field(source_id: str, field: str) -> int:
         from ingest.scrapers.approvals import remove_approval_field
 
         remove_approval_field(source_id, field)
-        print(f"Removed field '{field}' from approval {source_id}")
+        _ok(f"Removed field '{field}' from approval {source_id}")
         return 0
     except Exception as e:
-        print(f"Failed to remove field {field} from {source_id}: {e}", file=sys.stderr)
+        _err(f"Failed to remove field {field} from {source_id}: {e}")
         return 19
 
 
@@ -100,18 +151,18 @@ def cmd_scrape_source(source_id: str) -> int:
 
         s = get_source(source_id)
         if not s:
-            print(f"No source registered with id {source_id}", file=sys.stderr)
+            _err(f"No source registered with id {source_id}")
             return 13
 
         approval = approvals_mod.get_approval(source_id)
         if not approval:
-            print(f"Source {source_id} is not approved for scraping", file=sys.stderr)
+            _err(f"Source {source_id} is not approved for scraping")
             return 14
 
         parser_map = {"event": EventScraper, "job": JobScraper, "partner": PartnerScraper}
         cls = parser_map.get(s.get("parser"))
         if not cls:
-            print(f"No parser for {s.get('parser')} (source {source_id})", file=sys.stderr)
+            _err(f"No parser for {s.get('parser')} (source {source_id})")
             return 15
 
         rl = approval.get("rate_limit")
@@ -123,20 +174,20 @@ def cmd_scrape_source(source_id: str) -> int:
         scr = cls(rate_limit_seconds=rate_limit_seconds, respect_robots=False)
         item = scr.scrape(s.get("url"), s.get("selectors", {}))
         integrate_scraped_item(item, source_id)
-        print(f"Scraped and integrated source {source_id}")
+        _ok(f"Scraped and integrated source {source_id}")
         return 0
     except Exception as e:
-        print(f"Failed to scrape source {source_id}: {e}", file=sys.stderr)
+        _err(f"Failed to scrape source {source_id}: {e}")
         return 16
 
 
 def cmd_approve_revoke(source_id: str) -> int:
     try:
         approvals.revoke_source(source_id)
-        print(f"Revoked approval: {source_id}")
+        _ok(f"Revoked approval: {source_id}")
         return 0
     except Exception as e:
-        print(f"Failed to revoke source {source_id}: {e}", file=sys.stderr)
+        _err(f"Failed to revoke source {source_id}: {e}")
         return 11
 
 
@@ -144,18 +195,43 @@ def cmd_approve_list() -> int:
     try:
         items = approvals.list_approved()
         if not items:
-            print("No approved sources found.")
+            _info("No approved sources found.")
             return 0
+        print(_bold(f"{'ID':<30}  {'Rate Limit':>10}  {'Approved By':<20}  Notes"))
+        print("-" * 80)
         for it in items:
-            print(json.dumps(it, ensure_ascii=False))
+            sid = it.get("source_id") or it.get("id") or str(it)
+            rate = it.get("rate_limit", "-")
+            approved_by = it.get("approved_by") or "-"
+            notes = it.get("notes") or "-"
+            # truncate long values for display
+            sid_col = str(sid)[:29]
+            rate_col = str(rate)[:10]
+            by_col = str(approved_by)[:19]
+            notes_col = str(notes)[:40]
+            print(f"{sid_col:<30}  {rate_col:>10}  {by_col:<20}  {notes_col}")
+        print()
+        _info(f"{len(items)} approved source(s) listed.")
         return 0
     except Exception as e:
-        print(f"Failed to list approvals: {e}", file=sys.stderr)
+        _err(f"Failed to list approvals: {e}")
         return 12
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="agents-cli")
+    parser = argparse.ArgumentParser(
+        prog="agents-cli",
+        description="Nonprofit board management agent CLI",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  agents-cli ingest --src board_minutes.docx\n"
+            "  agents-cli role fundraising --csv-file donors.csv\n"
+            "  agents-cli weekly-update generate\n"
+            "  agents-cli approve list\n"
+        ),
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd")
 
     p_ingest = sub.add_parser("ingest", help="Ingest a file via the ingest pipeline")
@@ -261,7 +337,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_role_prof = p_role_sub.add_parser("professional_development", help="Run professional development agent")
     p_role_prof.add_argument("--json", required=False, help="JSON string for member skill mapping")
     p_role_prof.add_argument("--json-file", required=False, help="Path to JSON file for member skill mapping")
-    
+
     p_role_ops = p_role_sub.add_parser("operations", help="Run operations agent")
     p_role_ops.add_argument("--json", required=False, help="JSON string for operations context")
     p_role_ops.add_argument("--json-file", required=False, help="Path to JSON file for operations context")
@@ -274,6 +350,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.cmd == "ingest":
         return cmd_ingest(args.src, args.out)
     if args.cmd == "drive":
+        if not args.drive_cmd:
+            p_drive.print_help()
+            return 1
         if args.drive_cmd == "export-agenda":
             title = args.title
             date = args.date or "TBD"
@@ -293,54 +372,57 @@ def main(argv: Optional[list[str]] = None) -> int:
             p = pathlib.Path(out_path)
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(md, encoding="utf-8")
-            print(f"Wrote agenda to {out_path}")
+            _ok(f"Wrote agenda to {out_path}")
 
             # attempt upload
             client = DriveClient(credentials_json=creds, folder_id=folder, credential_type=credential_type, oauth_token_path=oauth_token)
             try:
                 meta = client.upload_file(str(p), mime_type="text/markdown")
-                print(f"Uploaded to Drive: {meta}")
+                _ok(f"Uploaded to Drive: {meta}")
                 return 0
             except Exception as e:
-                print(f"Drive upload failed: {e}", file=sys.stderr)
+                _err(f"Drive upload failed: {e}")
                 return 3
     if args.cmd == "scheduler":
+        if not args.sched_cmd:
+            p_sched.print_help()
+            return 1
         if args.sched_cmd == "start":
             try:
                 scheduler.register_default_jobs()
                 scheduler.start()
-                print("Scheduler started (background).")
+                _ok("Scheduler started (background).")
                 return 0
             except Exception as e:
-                print(f"Failed to start scheduler: {e}", file=sys.stderr)
+                _err(f"Failed to start scheduler: {e}")
                 return 4
         if args.sched_cmd == "stop":
             try:
                 scheduler.stop()
-                print("Scheduler stopped.")
+                _ok("Scheduler stopped.")
                 return 0
             except Exception as e:
-                print(f"Failed to stop scheduler: {e}", file=sys.stderr)
+                _err(f"Failed to stop scheduler: {e}")
                 return 5
         if args.sched_cmd == "run-once":
             try:
                 scheduler.register_default_jobs()
                 scheduler.run_once()
-                print("Ran registered jobs once.")
+                _ok("Ran registered jobs once.")
                 return 0
             except Exception as e:
-                print(f"Failed to run jobs once: {e}", file=sys.stderr)
+                _err(f"Failed to run jobs once: {e}")
                 return 6
     if args.cmd == "watch":
         from agents.watcher import start_watcher
 
         def _on_new_file(path: str) -> None:
-            print(f"Detected new file: {path}")
+            _info(f"Detected new file: {path}")
             # best-effort ingestion; we ignore return codes here
             try:
                 cmd_ingest(path)
             except Exception as e:
-                print(f"Watcher ingestion failed for {path}: {e}")
+                _err(f"Watcher ingestion failed for {path}: {e}")
 
         try:
             # persist watcher config for operational visibility
@@ -363,17 +445,17 @@ def main(argv: Optional[list[str]] = None) -> int:
 
             thread = start_watcher(args.path, _on_new_file, background=args.background, approved_source_id=getattr(args, "approved_source_id", None))
             if args.background:
-                print("Watcher started in background.")
+                _ok("Watcher started in background.")
                 return 0
             else:
-                print("Watcher running. Press Ctrl-C to stop.")
+                print(f"Watching {_bold(args.path)} — press Ctrl-C to stop.")
                 try:
                     while True:
                         import time
 
                         time.sleep(1)
                 except KeyboardInterrupt:
-                    print("Stopping watcher...")
+                    print("\nStopping watcher...")
                     # best-effort stop for observer if provided
                     try:
                         if hasattr(thread, "stop"):
@@ -384,7 +466,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         pass
                     return 0
         except Exception as e:
-            print(f"Failed to start watcher: {e}", file=sys.stderr)
+            _err(f"Failed to start watcher: {e}")
             return 7
     if args.cmd == "watch-drive":
         from agents.watcher import start_drive_watcher
@@ -397,12 +479,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         oauth_token = getattr(args, "oauth_token", None)
 
         def _on_new(file_path: str) -> None:
-            print(f"Drive watcher detected new file: {file_path}")
+            _info(f"Drive watcher detected new file: {file_path}")
             try:
                 outp = process_transcript_file(file_path, out_dir="out/transcripts", use_llm=True)
-                print(f"Processed transcript -> {outp}")
+                _ok(f"Processed transcript -> {outp}")
             except Exception as e:
-                print(f"Failed to process transcript {file_path}: {e}", file=sys.stderr)
+                _err(f"Failed to process transcript {file_path}: {e}")
 
         try:
             # persist drive watcher config
@@ -424,20 +506,22 @@ def main(argv: Optional[list[str]] = None) -> int:
                 pass
 
             thread = start_drive_watcher(folder, _on_new, poll_interval=interval, credentials_json=creds, credential_type=credential_type, oauth_token_path=oauth_token, state_path=getattr(args, "state_path", None), approved_source_id=getattr(args, "approved_source_id", None))
-            print("Drive watcher started. Press Ctrl-C to stop.")
+            print(f"Watching Drive folder {_bold(folder)} (interval: {interval}s) — press Ctrl-C to stop.")
             try:
                 while True:
                     import time
-
                     time.sleep(1)
             except KeyboardInterrupt:
-                print("Stopping drive watcher...")
+                print("\nStopping drive watcher...")
                 return 0
         except Exception as e:
-            print(f"Failed to start drive watcher: {e}", file=sys.stderr)
+            _err(f"Failed to start drive watcher: {e}")
             return 8
 
     if args.cmd == "approve":
+        if not args.approve_cmd:
+            p_approve.print_help()
+            return 1
         if args.approve_cmd == "add":
             # Build metadata from flags if provided
             meta_obj = None
@@ -456,7 +540,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         try:
                             parsed = json.loads(s.replace("'", '"'))
                         except Exception:
-                            print("Invalid JSON provided to --meta", file=sys.stderr)
+                            _err("Invalid JSON provided to --meta")
                             return 17
                 meta_obj = parsed
             if meta_obj is None:
@@ -487,10 +571,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         # run a one-off scrape for a registered source id (enforces approvals)
         sid = getattr(args, "source_id", None)
         if not sid:
-            print("Provide --source-id", file=sys.stderr)
+            _err("Provide --source-id")
             return 18
         return cmd_scrape_source(sid)
     if args.cmd == "weekly-update":
+        if not args.weekly_cmd:
+            p_weekly.print_help()
+            return 1
+
         from agents.weekly_update import create_draft, list_pending, publish_update
 
         if args.weekly_cmd == "generate":
@@ -498,23 +586,32 @@ def main(argv: Optional[list[str]] = None) -> int:
             use_llm = not getattr(args, "no_llm", False)
             try:
                 meta = create_draft(title=title, notes_dir="notes", use_llm=use_llm)
-                print(f"Draft created: id={meta['id']} path={meta['path']}")
-                print("Run 'agents-cli weekly-update list-pending' to view drafts, and 'agents-cli weekly-update publish <id>' to publish.")
+                _ok(f"Draft created: id={meta['id']}")
+                _info(f"Path: {meta['path']}")
+                _info("Run 'agents-cli weekly-update list-pending' to view drafts.")
+                _info("Run 'agents-cli weekly-update publish <id>' to publish.")
                 return 0
             except Exception as e:
-                print(f"Failed to create draft: {e}", file=sys.stderr)
+                _err(f"Failed to create draft: {e}")
                 return 21
         if args.weekly_cmd == "list-pending":
             try:
                 items = list_pending()
                 if not items:
-                    print("No pending drafts.")
+                    _info("No pending drafts.")
                     return 0
+                print(_bold(f"{'ID':<36}  {'Title':<40}  Path"))
+                print("-" * 90)
                 for it in items:
-                    print(json.dumps(it, ensure_ascii=False))
+                    uid = str(it.get("id") or "")[:35]
+                    title = str(it.get("title") or "")[:39]
+                    path = str(it.get("path") or "")
+                    print(f"{uid:<36}  {title:<40}  {path}")
+                print()
+                _info(f"{len(items)} pending draft(s) listed.")
                 return 0
             except Exception as e:
-                print(f"Failed to list pending drafts: {e}", file=sys.stderr)
+                _err(f"Failed to list pending drafts: {e}")
                 return 22
         if args.weekly_cmd == "publish":
             uid = args.id
@@ -525,16 +622,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             try:
                 dest = publish_update(uid, drive_folder=drive_folder, credentials_json=creds, credential_type=credential_type, oauth_token_path=oauth_token)
                 if not dest:
-                    print(f"No pending draft with id {uid} found.")
+                    _err(f"No pending draft with id {uid} found.")
                     return 23
-                print(f"Published draft to {dest}")
+                _ok(f"Published draft to {dest}")
                 return 0
             except Exception as e:
-                print(f"Failed to publish draft {uid}: {e}", file=sys.stderr)
+                _err(f"Failed to publish draft {uid}: {e}")
                 return 24
 
     # Role command handlers
     if args.cmd == "role":
+        if not args.role_cmd:
+            p_role.print_help()
+            return 1
+
         # Fundraising
         if args.role_cmd == "fundraising":
             csv_text = None
@@ -546,14 +647,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 p = pathlib.Path(args.csv_file)
                 csv_text = p.read_text(encoding="utf-8")
             else:
-                print("Provide --csv or --csv-file", file=sys.stderr)
+                _err("Provide --csv or --csv-file")
                 return 30
             try:
                 out = generate_fundraising_plan(csv_text)
                 print(out)
                 return 0
             except Exception as e:
-                print(f"Fundraising agent failed: {e}", file=sys.stderr)
+                _err(f"Fundraising agent failed: {e}")
                 return 31
 
         # Membership
@@ -567,14 +668,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 p = pathlib.Path(args.csv_file)
                 csv_text = p.read_text(encoding="utf-8")
             else:
-                print("Provide --csv or --csv-file", file=sys.stderr)
+                _err("Provide --csv or --csv-file")
                 return 32
             try:
                 out = generate_membership_insights(csv_text)
                 print(out)
                 return 0
             except Exception as e:
-                print(f"Membership agent failed: {e}", file=sys.stderr)
+                _err(f"Membership agent failed: {e}")
                 return 33
 
         # Communications
@@ -588,7 +689,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 p = pathlib.Path(args.json_file)
                 ctx = json.loads(p.read_text(encoding="utf-8"))
             else:
-                print("Provide --json or --json-file", file=sys.stderr)
+                _err("Provide --json or --json-file")
                 return 34
 
             # If subject+audience provided, produce an email campaign
@@ -598,7 +699,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     print(json.dumps(camp, ensure_ascii=False, indent=2))
                     return 0
                 except Exception as e:
-                    print(f"Communications email campaign failed: {e}", file=sys.stderr)
+                    _err(f"Communications email campaign failed: {e}")
                     return 35
             # Otherwise draft announcement
             try:
@@ -606,7 +707,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(out)
                 return 0
             except Exception as e:
-                print(f"Communications draft failed: {e}", file=sys.stderr)
+                _err(f"Communications draft failed: {e}")
                 return 36
 
         # Professional development
@@ -620,7 +721,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 p = pathlib.Path(args.json_file)
                 mapping = json.loads(p.read_text(encoding="utf-8"))
             else:
-                print("Provide --json or --json-file", file=sys.stderr)
+                _err("Provide --json or --json-file")
                 return 37
 
             try:
@@ -628,7 +729,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(out)
                 return 0
             except Exception as e:
-                print(f"Professional development agent failed: {e}", file=sys.stderr)
+                _err(f"Professional development agent failed: {e}")
                 return 38
 
         # Operations
@@ -642,7 +743,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 p = pathlib.Path(args.json_file)
                 ctx = json.loads(p.read_text(encoding="utf-8"))
             else:
-                print("Provide --json or --json-file", file=sys.stderr)
+                _err("Provide --json or --json-file")
                 return 39
 
             try:
@@ -650,7 +751,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(out)
                 return 0
             except Exception as e:
-                print(f"Operations agent failed: {e}", file=sys.stderr)
+                _err(f"Operations agent failed: {e}")
                 return 40
 
         # Accelerator
@@ -664,7 +765,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 p = pathlib.Path(args.json_file)
                 apps = json.loads(p.read_text(encoding="utf-8"))
             else:
-                print("Provide --json or --json-file", file=sys.stderr)
+                _err("Provide --json or --json-file")
                 return 41
 
             try:
@@ -672,7 +773,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(out)
                 return 0
             except Exception as e:
-                print(f"Accelerator agent failed: {e}", file=sys.stderr)
+                _err(f"Accelerator agent failed: {e}")
                 return 42
 
     parser.print_help()
